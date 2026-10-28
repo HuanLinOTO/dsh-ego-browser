@@ -548,7 +548,7 @@ declare function require(id: string): any
 `
 
 		// Chevron icon (inline SVG — matches dsh-client-ui-primitives
-		// IconChevronDownOutline14 silhouette so the visual stays consistent
+		// IconChevronDownOutlineMedium silhouette so the visual stays consistent
 		// without adding a new peer dep just for one glyph).
 		var CHEVRON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>'
 
@@ -665,6 +665,9 @@ declare function require(id: string): any
 
 		function EgoBrowserCard(props) {
 			var t = props.t
+			// `plugins.row.config` renders `summary` as the row's one-liner when
+			// the package description is absent; `page` renders the live form.
+			if (props.view === 'summary') return t('intro')
 			var controller = props.controller
 			var useSnapshot = props.useSnapshot
 			var state = useSnapshot(function (s) { return s })
@@ -1254,11 +1257,15 @@ declare function require(id: string): any
 				var dispose = ctx.on('connection/reset', refresh)
 				return function () { dispose() }
 			}, 'ego-browser: settings invalidation')
-			ctx.slots.inject('settings.plugin.item', function* () {
+			// rc.1: the plugin configuration page lives on the Plugins page,
+			// keyed by `<bundle package>#<row id>` — the bundle's
+			// cordis.patch.yml declares row `ego-browser` named
+			// `dsh-ego-browser`. The retired `settings.plugin.item` slot made
+			// this card silently disappear.
+			ctx.slots.inject('plugins.row.config', function* () {
 				yield ctx.slots.register({
-					name: 'settings.plugin.item',
-					key: SETTINGS_NS,
-					order: 60,
+					name: 'plugins.row.config',
+					key: 'dsh-ego-browser#ego-browser',
 					locale: SETTINGS_NS,
 					inject: function () { return { controller: controller, useSnapshot: useSnapshot } },
 				}, EgoBrowserCard)

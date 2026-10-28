@@ -47,7 +47,7 @@ import { installEgoBrowserSettings } from './settings.ts'
 import { registerEgoBrowserGateway } from './gateway.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN } from './util.ts'
-import type { EgoContext, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
+import type { EgoBrowserEntryConfig, EgoContext, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
 
 export const name = 'ego-browser'
 // Platform-aware host services: the web shell exposes `webServer`, other Web
@@ -57,9 +57,11 @@ export const name = 'ego-browser'
 // guarded, so a GUI-less host is a safe no-op. The ego_* tools depend only on
 // tools + subprocess, present in every host.
 export const inject = ['tools', 'subprocess']
-// Schemastery schema for the composition entry and the `ego-browser` settings
-// namespace. Re-exported from config.ts so cordis's loader validates the
-// composition layer and ctx.settings.register() validates the user layer.
+// Schemastery schema for the composition entry and the profile-owned
+// `ego-browser` Config. Re-exported from config.ts so cordis's loader validates
+// the composition layer and the loader commits `.volatile()` form edits into
+// the running references (dsh 0.1.7-rc.1: the old ctx.settings.register()
+// namespace API is gone).
 export const Config = ConfigSchema
 
 /**
@@ -714,37 +716,29 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
 }
 
 // ── plugin entry ────────────────────────────────────────────────────────────
-export function apply(ctx: EgoContext, config: RawConfig = {}): void {
-  // Install the settings bridge first: the live config source (composition
-  // entry + user-layer overrides) feeds `chromePath` + cast settings into cfg
-  // via getters so every spawn reads the latest value without re-registration.
-  const settingKeys = [
-    'chromePath', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
-    'cdpMaxWidth', 'cdpBackstopIntervalMs', 'ffmpegFps', 'ffmpegMaxWidth', 'ffmpegBitrateKbps',
-    'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'egoCliArgs', 'chromeArgs',
-    'castFpsCap', 'screencastQuality', 'screencastMaxWidth', 'backstopIntervalMs',
-    'idleTimeoutMin',
-    'disableFrameRelay',
-  ]
-  const entry = Object.fromEntries(settingKeys.filter((key) => config[key] !== undefined).map((key) => [key, config[key]]))
-  const bridge = installEgoBrowserSettings(ctx, entry)
+export function apply(ctx: EgoContext, config: EgoBrowserEntryConfig): void {
+  // Install the settings bridge first: the entry's volatile references (editable
+  // fields) plus its plain advanced keys feed `chromePath` + cast settings into
+  // cfg via getters, so a committed profile edit is read on the next spawn
+  // without re-registration.
+  const bridge = installEgoBrowserSettings(ctx, config)
   const ffmpegManager = getSharedFfmpegInstallationManager()
   const initialFfmpegConfig = resolveConfig(bridge.source() as RawConfig)
   void ffmpegManager.check({ configuredPath: initialFfmpegConfig.ffmpegPath, requestedEncoder: initialFfmpegConfig.ffmpegEncoder }).catch(() => {
     /* ignore */
   })
 
-  const spaceTracker = createActiveSpaceTracker((config.defaultSpace as string | number | undefined) ?? DEFAULT_SPACE)
+  const spaceTracker = createActiveSpaceTracker(config.defaultSpace ?? DEFAULT_SPACE)
   const cfg: EgoRuntimeConfig = {
     egoBin:
       typeof config.egoBin === 'string' && config.egoBin !== ''
         ? config.egoBin
         : DEFAULT_EGO_BIN,
-    configuredDefaultSpace: (config.defaultSpace as string | number | undefined) ?? DEFAULT_SPACE,
+    configuredDefaultSpace: config.defaultSpace ?? DEFAULT_SPACE,
     spaceTracker,
     get defaultSpace() { return this.spaceTracker.current() },
-    maxOutputBytes: (config.maxOutputBytes as number | undefined) ?? DEFAULT_MAX_OUTPUT_BYTES,
-    graceMs: (config.graceMs as number | undefined) ?? DEFAULT_GRACE_MS,
+    maxOutputBytes: config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+    graceMs: config.graceMs ?? DEFAULT_GRACE_MS,
     // Live getter: reads from the settings bridge so GUI edits take effect on
     // the next spawn without restarting the plugin.
     get chromePath() {

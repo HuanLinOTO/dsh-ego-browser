@@ -82,11 +82,12 @@
   ],
   "status": "approved",
   "compatibility": {
-    "dsh": ">=0.1.2-rc.1",
+    "dsh": ">=0.1.7-rc.1",
     "dshReleases": {
       "0.1.2-alpha.4": "unknown",
       "0.1.2-alpha.5": "unknown",
-      "0.1.2-rc.1": "compatible"
+      "0.1.2-rc.1": "compatible",
+      "0.1.7-rc.1": "compatible"
     },
     "dshOperations": {
       "0.1.2-alpha.4": {

@@ -1,50 +1,22 @@
-// src/settings.ts — host-side bridge between the `ego-browser` settings
-// namespace and the plugin's other halves (tool registration + RPC gateway).
+// src/settings.ts — host-side bridge between the profile-owned `ego-browser`
+// Config and the plugin's other halves (tool registration + RPC gateway).
 //
-// The composition `Config` (cordis.patch.yml) is the first-boot seed; once the
-// `ctx.settings` service mounts, the user-editable layer takes over and live
-// re-registration follows every committed change. Headless assemblies without
-// a settings provider fall back to the composition config (no persistence, no
-// live reload).
+// DSH 0.1.7-rc.1 moved plugin configuration into the profile-owned Cordis
+// `Config`: the editable fields are marked `.volatile()` in `config.ts`, so the
+// loader commits live edits into the running references without remounting, and
+// the old `ctx.settings.register(namespace, schema)` API is gone. This module
+// therefore only (a) records the plugin's page policy (`auto: false` — the
+// plugin ships its own card on the Plugins page) and (b) exposes a `source()`
+// thunk the gateway and the runtime getters read on every call.
 //
-// The bridge pattern mirrors `dsh-advisor/src/settings.ts` and
-// `dsh-plugin-interpreters/src/settings.ts`: a `source()` thunk the gateway
-// reads in-process, plus an `onChange()` subscription the host entry uses to
-// react to live changes. This avoids any wire-layer allowlist (the DSH
-// settings RPC domain only serves a fixed namespace set to browser
-// configuration clients; the gateway bypasses it through a self-hosted HTTP
-// route).
-import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { Config } from './config.ts'
-import type { EgoContext, SettingsScope } from './types.ts'
+// Values persist per profile in `cordis.patch.yml` under the entry id
+// (`ego-browser`); that same entry id is the namespace the gateway writes with
+// `ctx.settings.update`.
+import { entrySource } from './config.ts'
+import type { EgoBrowserEntryConfig, EgoContext, SettingsService } from './types.ts'
 
-/** Settings namespace under which ego-browser config persists. */
-export const SETTINGS_NAMESPACE = 'ego-browser' as SettingsNamespace
-
-const SHARED_SCOPE_KEY = Symbol.for('dsh-ego-browser.settings-scope')
-
-interface SharedScope {
-  scope: SettingsScope | null
-  refs: number
-}
-
-function getSharedScope(): SharedScope {
-  const existing = (globalThis as unknown as Record<symbol, SharedScope>)[SHARED_SCOPE_KEY]
-  if (existing) return existing
-  const fresh: SharedScope = { scope: null, refs: 0 }
-  ;(globalThis as unknown as Record<symbol, SharedScope>)[SHARED_SCOPE_KEY] = fresh
-  return fresh
-}
-
-/**
- * Mirror of the dsh-settings internal `isUnloading` guard. The cordis const
- * enum for fiber state is erased at compile time, so the literal states are
- * matched numerically: 4 = DISPOSED, 5 = UNLOADING.
- */
-function isUnloading(ctx: EgoContext): boolean {
-  const state = ctx.fiber?.state
-  return state === 4 || state === 5
-}
+/** Settings namespace / composition row id under which ego-browser config persists. */
+export const SETTINGS_NAMESPACE = 'ego-browser'
 
 export interface SettingsBridge {
   source(): Record<string, unknown>
@@ -52,64 +24,30 @@ export interface SettingsBridge {
 }
 
 /**
- * Install the `ego-browser` settings namespace and return the bridge.
+ * Declare the plugin's settings page policy and return the bridge.
  *
- * The settings service is reached through `ctx.inject(['settings'], ...)` so a
- * composition without a settings provider still loads the plugin (entry-source
- * fallback, no persistence). Multi-fiber dedupe is handled by catching the
- * `"already registered"` rejection — host composition may mount several
- * concurrent fibers of this plugin, and only the first registration owns the
- * namespace.
+ * `auto: false` suppresses a schema-generated page: this plugin ships its own
+ * form through the `plugins.row.config` slot. A composition without a settings
+ * provider still loads the plugin — the entry config is then the only source.
+ *
+ * @param ctx - host context.
+ * @param config - the entry's resolved volatile Cordis config.
+ * @returns the settings bridge.
  */
-export function installEgoBrowserSettings(ctx: EgoContext, entry: Record<string, unknown>): SettingsBridge {
-  const listeners = new Set<() => void>()
-  let source: () => Record<string, unknown> = () => entry
-  const notify = (): void => {
-    for (const listener of [...listeners]) listener()
-  }
+export function installEgoBrowserSettings(ctx: EgoContext, config: EgoBrowserEntryConfig): SettingsBridge {
   ctx.inject?.(['settings'], (sctx) => {
-    const sharedScope = getSharedScope()
-    let scope = sharedScope.scope
-    if (!scope) {
-      try {
-        scope = sctx.settings!.register(SETTINGS_NAMESPACE, Config, {
-          base: entry,
-        })
-        sharedScope.scope = scope
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !error.message.includes('already registered')
-        )
-          throw error
-        ctx.logger?.('ego-browser')?.warn(
-          'settings namespace already registered outside the shared bridge',
-        )
-        return
-      }
-    }
-    sharedScope.refs += 1
-    source = () => scope!.get()
-    const offScopeWatch = scope.watch(() => {
-      if (isUnloading(ctx)) return
-      notify()
-    })
-    sctx.effect?.(() => () => {
-      offScopeWatch?.()
-      sharedScope.refs = Math.max(0, sharedScope.refs - 1)
-      if (sharedScope.refs === 0 && sharedScope.scope === scope) sharedScope.scope = null
-      if (isUnloading(ctx)) return
-      source = () => entry
-      notify()
-    })
-    notify()
+    const settings = sctx.settings as SettingsService | undefined
+    sctx.effect?.(() => settings?.configure?.({ auto: false }, ctx.fiber))
   })
   return {
-    source: () => source(),
+    source: () => entrySource(config) as Record<string, unknown>,
     onChange: (cb) => {
-      listeners.add(cb)
+      // The Loader commits a volatile-only edit into the running references and
+      // emits `loader/volatile-update` on the owning fiber; react to it so a
+      // running cast worker picks up new capture settings.
+      const off = ctx.on?.('loader/volatile-update', () => cb())
       return () => {
-        listeners.delete(cb)
+        if (typeof off === 'function') off()
       }
     },
   }

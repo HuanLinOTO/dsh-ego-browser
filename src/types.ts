@@ -93,13 +93,62 @@ export interface HttpServerLike {
   register?(opts: RegisterRouteOptions): () => void
 }
 
-export interface SettingsScope {
-  get(): Record<string, unknown>
-  watch(cb: () => void): () => void
+/**
+ * Cordis volatile config reference: a stable handle whose `.get()` returns the
+ * latest accepted value (or `undefined` when the field is absent). The loader
+ * commits a new value in place, so the reference itself never changes.
+ */
+export interface VolatileLike<T> {
+  get(): T
 }
 
+/**
+ * The plugin's resolved entry config (the profile-owned Cordis `Config`
+ * introduced for DSH 0.1.7-rc.1).
+ *
+ * Editable fields are declared `.volatile()` in `config.ts` and arrive as
+ * stable references; the advanced composition keys (`egoBin`/`defaultSpace`/
+ * `maxOutputBytes`/`graceMs`) and the deprecated read-compatible keys stay
+ * plain values.
+ */
+export interface EgoBrowserEntryConfig {
+  isolateSpaces: VolatileLike<boolean>
+  idleTimeoutMin: VolatileLike<number>
+  disableFrameRelay: VolatileLike<boolean>
+  chromePath: VolatileLike<string>
+  captureBackend: VolatileLike<ResolvedConfig['captureBackend']>
+  streamProfile: VolatileLike<ResolvedConfig['streamProfile']>
+  cdpFps: VolatileLike<number>
+  cdpQuality: VolatileLike<number>
+  cdpMaxWidth: VolatileLike<number>
+  cdpBackstopIntervalMs: VolatileLike<number>
+  ffmpegFps: VolatileLike<number>
+  ffmpegMaxWidth: VolatileLike<number>
+  ffmpegBitrateKbps: VolatileLike<number>
+  ffmpegEncoder: VolatileLike<ResolvedConfig['ffmpegEncoder']>
+  ffmpegPath: VolatileLike<string>
+  githubMirror: VolatileLike<string>
+  egoCliArgs: VolatileLike<string>
+  chromeArgs: VolatileLike<string>
+  /** Deprecated read-compatible CDP keys (plain values; no longer written by the card). */
+  castFpsCap?: number
+  screencastQuality?: number
+  screencastMaxWidth?: number
+  backstopIntervalMs?: number
+  /** Advanced composition keys (plain values, not shown in the card). */
+  egoBin?: string
+  defaultSpace?: string | number
+  maxOutputBytes?: number
+  graceMs?: number
+}
+
+/**
+ * Structural face of the host's `settings` service (dsh 0.1.7-rc.1): the old
+ * namespace-registration API is gone. A plugin declares its page policy with
+ * `configure({ auto: false })` and writes live edits with `update(entryId, patch)`.
+ */
 export interface SettingsService {
-  register(namespace: string, schema: unknown, opts?: { base?: Record<string, unknown> }): SettingsScope
+  configure?(presentation: { auto?: boolean }, owner?: unknown): () => void
   update?(namespace: string, patch: Record<string, unknown>): Promise<void>
 }
 

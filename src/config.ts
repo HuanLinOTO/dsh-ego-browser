@@ -1,5 +1,5 @@
-import z from 'schemastery'
-import type { RawConfig, ResolvedConfig } from './types.ts'
+import z from '@deepseek-ai/schemastery'
+import type { EgoBrowserEntryConfig, RawConfig, ResolvedConfig } from './types.ts'
 
 const backend = z.union(['auto', 'cdp', 'ffmpeg'])
 const profile = z.union(['low', 'balanced', 'high'])
@@ -9,34 +9,80 @@ const encoder = z.union([
 ])
 
 // Defaults live in resolveConfig so a persisted legacy value is not hidden by
-// a schema default before the one-release migration runs.
+// a schema default before the one-release migration runs. Every editable field
+// is `.volatile()` (DSH 0.1.7-rc.1 profile-owned Config): the loader commits
+// form edits into the running reference without remounting, and the settings
+// gateway writes them through `ctx.settings.update`. The fields deliberately
+// carry no `.default()`, so an absent field stays `undefined` and
+// resolveConfig keeps deriving profile-dependent and legacy defaults.
 export const Config = z.object({
-  isolateSpaces: z.boolean().description('Space isolation: false = persistent profile (keep logins across restarts); true = isolated sandbox.'),
-  idleTimeoutMin: z.number().min(0).max(1440).step(1).description('Auto-stop the backing browser after N minutes without an ego_* call (0 = off). Relaunches on demand at the next call.'),
-  disableFrameRelay: z.boolean().description('Disable the live frame relay (watch panel): no ego-cast worker, no screencast capture and no /api/ego stream routes. ego_* tools keep working.'),
-  chromePath: z.string().description('Path to Chrome/Chromium. Empty = auto-detect.'),
-  captureBackend: backend.description('Capture backend: auto, cdp, or ffmpeg.'),
-  streamProfile: profile.description('Capture quality profile.'),
-  cdpFps: z.number().min(5).max(30).step(1).description('CDP preview FPS.'),
-  cdpQuality: z.number().min(1).max(100).step(1).description('CDP JPEG quality.'),
-  cdpMaxWidth: z.number().min(320).max(1920).step(40).description('CDP frame max width.'),
-  cdpBackstopIntervalMs: z.number().min(1000).max(10000).step(100).description('CDP recovery screenshot interval.'),
-  ffmpegFps: z.number().min(5).max(30).step(1).description('FFmpeg video FPS.'),
-  ffmpegMaxWidth: z.number().min(320).max(1920).step(40).description('FFmpeg video max width.'),
-  ffmpegBitrateKbps: z.number().min(500).max(20000).step(250).description('FFmpeg target video bitrate in kbps.'),
-  ffmpegEncoder: encoder.description('FFmpeg H.264 encoder.'),
-  ffmpegPath: z.string().description('Custom FFmpeg path. Empty = detect PATH or managed install.'),
-  githubMirror: z.string().description('HTTPS base replacing https://github.com for managed downloads.'),
+  isolateSpaces: z.boolean().description('Space isolation: false = persistent profile (keep logins across restarts); true = isolated sandbox.').volatile(),
+  idleTimeoutMin: z.number().min(0).max(1440).step(1).description('Auto-stop the backing browser after N minutes without an ego_* call (0 = off). Relaunches on demand at the next call.').volatile(),
+  disableFrameRelay: z.boolean().description('Disable the live frame relay (watch panel): no ego-cast worker, no screencast capture and no /api/ego stream routes. ego_* tools keep working.').volatile(),
+  chromePath: z.string().description('Path to Chrome/Chromium. Empty = auto-detect.').volatile(),
+  captureBackend: backend.description('Capture backend: auto, cdp, or ffmpeg.').volatile(),
+  streamProfile: profile.description('Capture quality profile.').volatile(),
+  cdpFps: z.number().min(5).max(30).step(1).description('CDP preview FPS.').volatile(),
+  cdpQuality: z.number().min(1).max(100).step(1).description('CDP JPEG quality.').volatile(),
+  cdpMaxWidth: z.number().min(320).max(1920).step(40).description('CDP frame max width.').volatile(),
+  cdpBackstopIntervalMs: z.number().min(1000).max(10000).step(100).description('CDP recovery screenshot interval.').volatile(),
+  ffmpegFps: z.number().min(5).max(30).step(1).description('FFmpeg video FPS.').volatile(),
+  ffmpegMaxWidth: z.number().min(320).max(1920).step(40).description('FFmpeg video max width.').volatile(),
+  ffmpegBitrateKbps: z.number().min(500).max(20000).step(250).description('FFmpeg target video bitrate in kbps.').volatile(),
+  ffmpegEncoder: encoder.description('FFmpeg H.264 encoder.').volatile(),
+  ffmpegPath: z.string().description('Custom FFmpeg path. Empty = detect PATH or managed install.').volatile(),
+  githubMirror: z.string().description('HTTPS base replacing https://github.com for managed downloads.').volatile(),
   // User-defined extra CLI args. Shell-like tokenize; mutually-exclusive
   // control flags are stripped (see EGO_CLI_BLOCKED / CHROME_BLOCKED below).
-  egoCliArgs: z.string().description('Extra args appended to `ego-browser nodejs` argv. Takes effect on the next ego_* call.'),
-  chromeArgs: z.string().description('Extra args appended to the Chrome launch argv. Takes effect on the next browser cold start (the browser is a singleton).'),
+  egoCliArgs: z.string().description('Extra args appended to `ego-browser nodejs` argv. Takes effect on the next ego_* call.').volatile(),
+  chromeArgs: z.string().description('Extra args appended to the Chrome launch argv. Takes effect on the next browser cold start (the browser is a singleton).').volatile(),
   // Deprecated read-compatible keys. The settings UI only writes canonical keys.
   castFpsCap: z.number().min(0).max(60).step(1),
   screencastQuality: z.number().min(1).max(100).step(1),
   screencastMaxWidth: z.number().min(320).max(1920).step(40),
   backstopIntervalMs: z.number().min(200).max(10000).step(100),
+  // Advanced composition keys (set in cordis.patch.yml, not shown in the card):
+  // non-volatile plain values preserved from the profile entry.
+  egoBin: z.string(),
+  defaultSpace: z.union([z.string(), z.number()]),
+  maxOutputBytes: z.number(),
+  graceMs: z.number(),
 })
+
+/**
+ * Read the live canonical config out of the entry's volatile references, in
+ * the shape {@link resolveConfig} consumes. Scalar advanced/legacy keys are
+ * copied verbatim. Called on every gateway read and every runtime getter so a
+ * committed profile edit is visible immediately.
+ * @param config - the entry's resolved Cordis config.
+ * @returns the raw canonical config record.
+ */
+export function entrySource(config: EgoBrowserEntryConfig): RawConfig {
+  return {
+    isolateSpaces: config.isolateSpaces.get(),
+    idleTimeoutMin: config.idleTimeoutMin.get(),
+    disableFrameRelay: config.disableFrameRelay.get(),
+    chromePath: config.chromePath.get(),
+    captureBackend: config.captureBackend.get(),
+    streamProfile: config.streamProfile.get(),
+    cdpFps: config.cdpFps.get(),
+    cdpQuality: config.cdpQuality.get(),
+    cdpMaxWidth: config.cdpMaxWidth.get(),
+    cdpBackstopIntervalMs: config.cdpBackstopIntervalMs.get(),
+    ffmpegFps: config.ffmpegFps.get(),
+    ffmpegMaxWidth: config.ffmpegMaxWidth.get(),
+    ffmpegBitrateKbps: config.ffmpegBitrateKbps.get(),
+    ffmpegEncoder: config.ffmpegEncoder.get(),
+    ffmpegPath: config.ffmpegPath.get(),
+    githubMirror: config.githubMirror.get(),
+    egoCliArgs: config.egoCliArgs.get(),
+    chromeArgs: config.chromeArgs.get(),
+    castFpsCap: config.castFpsCap,
+    screencastQuality: config.screencastQuality,
+    screencastMaxWidth: config.screencastMaxWidth,
+    backstopIntervalMs: config.backstopIntervalMs,
+  }
+}
 
 // ── user-defined extra CLI args ─────────────────────────────────────────────
 /**

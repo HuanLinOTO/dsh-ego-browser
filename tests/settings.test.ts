@@ -1,30 +1,90 @@
 import { describe, it, expect } from "vitest";
 import { installEgoBrowserSettings } from "../src/settings.ts";
+import { entrySource } from "../src/config.ts";
+import type { EgoBrowserEntryConfig, VolatileLike } from "../src/types.ts";
 
-describe("ego-browser settings bridge", () => {
-  it("shares one registered scope across plugin fibers", () => {
-    const value = { captureBackend: "ffmpeg", ffmpegPath: "C:\\ffmpeg.exe" };
-    const watchers = new Set<(value: unknown) => void>();
-    let registrations = 0;
-    const scope = {
-      get: () => value,
-      watch: (callback: (value: unknown) => void) => { watchers.add(callback); return () => watchers.delete(callback); },
-    };
-    const settings = {
-      register: () => { registrations += 1; if (registrations > 1) throw new Error('settings namespace "ego-browser" is already registered'); return scope; },
-    };
-    const context = (service: typeof settings): any => ({
-      fiber: { state: 0 },
-      inject: (_names: string[], callback: (services: { settings: typeof settings; effect: (factory: () => unknown) => unknown }) => unknown) => callback({ settings: service, effect: (factory: () => unknown) => factory() }),
-      logger: () => ({ warn: () => {} }),
-    });
+/** Stand-in for a Cordis volatile reference. */
+function ref<T>(value: T): VolatileLike<T> {
+  return { get: () => value };
+}
 
-    const first = installEgoBrowserSettings(context(settings), {});
-    const second = installEgoBrowserSettings(context({ ...settings }), {});
+/** A complete entry config with sane defaults; override individual fields as needed. */
+function entryConfig(overrides: Partial<EgoBrowserEntryConfig> = {}): EgoBrowserEntryConfig {
+  return {
+    isolateSpaces: ref(false),
+    idleTimeoutMin: ref(0),
+    disableFrameRelay: ref(false),
+    chromePath: ref(""),
+    captureBackend: ref("auto"),
+    streamProfile: ref("balanced"),
+    cdpFps: ref(20),
+    cdpQuality: ref(55),
+    cdpMaxWidth: ref(960),
+    cdpBackstopIntervalMs: ref(3000),
+    ffmpegFps: ref(20),
+    ffmpegMaxWidth: ref(1280),
+    ffmpegBitrateKbps: ref(4000),
+    ffmpegEncoder: ref("auto"),
+    ffmpegPath: ref(""),
+    githubMirror: ref(""),
+    egoCliArgs: ref(""),
+    chromeArgs: ref(""),
+    ...overrides,
+  };
+}
 
-    expect(registrations).toBe(1);
-    expect(first.source().captureBackend).toBe("ffmpeg");
-    expect(second.source().ffmpegPath).toBe("C:\\ffmpeg.exe");
-    expect(watchers.size).toBe(2);
+interface Harness {
+  bridge: ReturnType<typeof installEgoBrowserSettings>;
+  policies: { auto?: boolean }[];
+  fire: () => void;
+}
+
+/** Build a structural EgoContext that records configure() policy + volatile-update listeners. */
+function harness(config: EgoBrowserEntryConfig): Harness {
+  const policies: { auto?: boolean }[] = [];
+  const listeners = new Set<() => void>();
+  const settings = { configure: (presentation: { auto?: boolean }) => { policies.push(presentation); return () => {}; } };
+  const ctx: any = {
+    fiber: { state: 0 },
+    inject: (_names: string[], callback: (sctx: unknown) => unknown) => callback({
+      settings,
+      effect: (factory: () => unknown) => factory(),
+    }),
+    on: (_event: string, fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    logger: () => ({ warn: () => {} }),
+  };
+  const bridge = installEgoBrowserSettings(ctx, config);
+  return { bridge, policies, fire: () => { for (const fn of [...listeners]) fn(); } };
+}
+
+describe("ego-browser settings bridge (rc.1 profile-owned Config)", () => {
+  it("declares auto:false on the injected settings service", () => {
+    const { policies } = harness(entryConfig());
+    expect(policies).toEqual([{ auto: false }]);
+  });
+
+  it("reads the live canonical config from the volatile entry references", () => {
+    const config = entryConfig({ captureBackend: ref("ffmpeg"), ffmpegPath: ref("C:\\ffmpeg.exe") });
+    const { bridge } = harness(config);
+    expect(bridge.source().captureBackend).toBe("ffmpeg");
+    expect(bridge.source().ffmpegPath).toBe("C:\\ffmpeg.exe");
+  });
+
+  it("relays loader/volatile-update to onChange listeners", () => {
+    const { bridge, fire } = harness(entryConfig());
+    let hits = 0;
+    const off = bridge.onChange(() => { hits += 1; });
+    fire();
+    expect(hits).toBe(1);
+    off();
+    fire();
+    expect(hits).toBe(1);
+  });
+
+  it("entrySource carries legacy read-compatible keys through to resolveConfig", () => {
+    const config = entryConfig({ castFpsCap: 60, screencastQuality: 70 });
+    const raw = entrySource(config);
+    expect(raw.castFpsCap).toBe(60);
+    expect(raw.screencastQuality).toBe(70);
   });
 });
